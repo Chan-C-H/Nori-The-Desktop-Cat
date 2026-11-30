@@ -1,0 +1,62 @@
+name: Microsoft Store package
+
+on:
+  push:
+    branches: [main]
+    paths: ['nori-tauri-ms/**', '.github/workflows/store.yml']
+  workflow_dispatch:
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: nori-tauri-ms
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: nori-tauri-ms/src-tauri -> target
+      - name: Check the page script
+        run: node --check src/overlay.js
+      - run: npm install --no-audit --no-fund
+      - name: Build nori.exe (x64)
+        run: npx tauri build --no-bundle --target x86_64-pc-windows-msvc
+      - name: Build nori.exe (Arm64)
+        run: npx tauri build --no-bundle --target aarch64-pc-windows-msvc
+      - name: Make the Store package
+        shell: pwsh
+        run: ./store/make-msix.ps1 -Root $PWD
+      - name: Install the test package and check it starts
+        shell: pwsh
+        run: |
+          $cer = Get-ChildItem store/out/test/*.cer | Select-Object -First 1
+          Import-Certificate -FilePath $cer.FullName -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $pkg = Get-ChildItem store/out/test/*.msix | Select-Object -First 1
+          Add-AppxPackage -Path $pkg.FullName
+          $p = Get-AppxPackage | Where-Object { $_.Name -like '*' } | Where-Object { $_.InstallLocation -and (Test-Path (Join-Path $_.InstallLocation 'nori.exe')) } | Select-Object -First 1
+          "Installed: $($p.PackageFullName) at $($p.InstallLocation)"
+          Get-ChildItem $p.InstallLocation -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+          Start-Process "shell:AppsFolder\$($p.PackageFamilyName)!Nori"
+          Start-Sleep 12
+          $proc = Get-Process nori -ErrorAction SilentlyContinue
+          if ($proc) { "RUNNING pid=$($proc.Id) mem=$([int]($proc.WorkingSet64/1MB)) MB" } else { "NOT RUNNING"; exit 1 }
+          $diag = Get-ChildItem "$env:LOCALAPPDATA\Packages\$($p.PackageFamilyName)" -Recurse -Filter nori-diagnostics.txt -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($diag) { Get-Content $diag.FullName } else { "no diagnostics file yet" }
+          Stop-Process -Name nori -ErrorAction SilentlyContinue
+      - name: Sizes
+        shell: pwsh
+        run: Get-ChildItem store/out -Recurse -Include *.msix,*.msixbundle | ForEach-Object { "SIZE $($_.Name) $([int]($_.Length/1KB)) KB" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nori-store-package
+          path: |
+            nori-tauri-ms/store/out/*.msixbundle
+            nori-tauri-ms/store/out/test/*
+          if-no-files-found: error

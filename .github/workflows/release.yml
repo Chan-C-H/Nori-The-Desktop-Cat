@@ -1,0 +1,70 @@
+name: Release
+
+# Builds the Mac and Windows installers from nori-tauri-ms and attaches them to a
+# GitHub release named after the version in nori-tauri-ms/src-tauri/tauri.conf.json.
+on:
+  push:
+    branches: [main]
+    paths: ['nori-tauri-ms/**', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "version=$(jq -r .version nori-tauri-ms/src-tauri/tauri.conf.json)" >> "$GITHUB_OUTPUT"
+      - name: Create the release (if it doesn't exist yet)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${{ steps.v.outputs.version }}
+          gh release view "v$V" >/dev/null 2>&1 || \
+            gh release create "v$V" --title "Nori $V" --notes-file nori-tauri-ms/RELEASE_NOTES.md --target "$GITHUB_SHA"
+
+  build:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-latest, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: nori-tauri-ms
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: nori-tauri-ms/src-tauri -> target
+      - run: node --check src/overlay.js
+      - run: npm install --no-audit --no-fund
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then B=dmg; else B=nsis; fi
+          npx tauri build --target ${{ matrix.target }} --bundles $B
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          B=src-tauri/target/${{ matrix.target }}/release/bundle
+          FILES=$(find $B/dmg $B/nsis -maxdepth 1 \( -name '*.dmg' -o -name '*-setup.exe' \) 2>/dev/null)
+          ls -la $FILES
+          gh release upload "v${{ needs.release.outputs.version }}" $FILES --clobber
