@@ -65,6 +65,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           B=src-tauri/target/${{ matrix.target }}/release/bundle
-          FILES=$(find $B/dmg $B/nsis -maxdepth 1 \( -name '*.dmg' -o -name '*-setup.exe' \) 2>/dev/null)
+          FILES=""
+          for d in dmg nsis; do
+            [ -d "$B/$d" ] && FILES="$FILES $(find "$B/$d" -maxdepth 1 \( -name '*.dmg' -o -name '*-setup.exe' \) | tr '\n' ' ')"
+          done
           ls -la $FILES
           gh release upload "v${{ needs.release.outputs.version }}" $FILES --clobber
